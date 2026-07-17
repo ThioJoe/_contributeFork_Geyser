@@ -479,6 +479,11 @@ public class CollisionManager {
         double totalPushUp = 0;
         while (iter.hasNext()) {
             int blockId = session.getGeyser().getWorldManager().getBlockAt(session, iter.getX(), iter.getY(), iter.getZ());
+            if (session.getBlockMappings().getCollisionIgnoredBlocks().contains(blockId)) {
+                iter.next();
+                continue;
+            }
+
             BlockCollision collision = BlockUtils.getCollision(blockId);
             if (collision != null) {
                 for (BoundingBox box : collision.getBoundingBoxes()) {
