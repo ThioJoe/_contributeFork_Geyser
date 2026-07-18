@@ -277,16 +277,19 @@ public class CollisionManager {
         for (iter.reset(); iter.hasNext(); iter.next()) {
             final int blockId = blocks[iter.getIteration()];
 
-            // These block have different offset between BE and JE so we ignore them because if we "correct" the position
-            // it will lead to complication and more inaccurate movement.
-            if (session.getBlockMappings().getCollisionIgnoredBlocks().contains(blockId)) {
+            BlockCollision blockCollision = getCollisionWithPositionOffset(blockId, iter.getX(), iter.getZ());
+            if (blockCollision == null) {
                 continue;
             }
 
-            BlockCollision blockCollision = BlockUtils.getCollision(blockId);
-            if (blockCollision != null) {
-                blockCollision.correctPosition(session, iter.getX(), iter.getY(), iter.getZ(), playerBoundingBox);
+            // These blocks have different offset between BE and JE so we ignore them because if we "correct" the position
+            // it will lead to complication and more inaccurate movement. Blocks with a known Java offset, such as bamboo,
+            // can still be checked at their real Java collision position.
+            if (session.getBlockMappings().getCollisionIgnoredBlocks().contains(blockId) && !hasJavaPositionOffset(blockId)) {
+                continue;
             }
+
+            blockCollision.correctPosition(session, iter.getX(), iter.getY(), iter.getZ(), playerBoundingBox);
         }
 
         updateScaffoldingFlags(true);
@@ -392,8 +395,9 @@ public class CollisionManager {
             if (checkWorld) {
                 int blockId = session.getGeyser().getWorldManager().getBlockAt(session, x, y, z);
 
-                BlockCollision blockCollision = walkOnLava ? getCollisionLavaWalking(blockId, y, boundingBox) : BlockUtils.getCollision(blockId);
-                if (blockCollision != null && !(blockCollision instanceof ScaffoldingCollision)) {
+                BlockCollision blockCollision = walkOnLava ? getCollisionLavaWalking(blockId, y, boundingBox) : getCollisionWithPositionOffset(blockId, x, z);
+                if (blockCollision != null && !(blockCollision instanceof ScaffoldingCollision)
+                        && (!session.getBlockMappings().getCollisionIgnoredBlocks().contains(blockId) || hasJavaPositionOffset(blockId))) {
                     offset = blockCollision.computeCollisionOffset(x, y, z, boundingBox, axis, offset);
                 }
             }
@@ -403,6 +407,44 @@ public class CollisionManager {
             }
         }
         return offset;
+    }
+
+    private BlockCollision getCollisionWithPositionOffset(int blockId, int blockX, int blockZ) {
+        BlockCollision collision = BlockUtils.getCollision(blockId);
+        if (collision == null) {
+            return null;
+        }
+
+        Vector3f offset = getJavaPositionOffset(blockId, blockX, blockZ);
+        if (offset.equals(Vector3f.ZERO)) {
+            return collision;
+        }
+        return collision.withPositionOffset(offset);
+    }
+
+    private boolean hasJavaPositionOffset(int blockId) {
+        return BlockState.of(blockId).block() == Blocks.BAMBOO;
+    }
+
+    private Vector3f getJavaPositionOffset(int blockId, int blockX, int blockZ) {
+        if (!hasJavaPositionOffset(blockId)) {
+            return Vector3f.ZERO;
+        }
+
+        long seed = getBlockPositionSeed(blockX, 0, blockZ);
+        double offsetX = clamp((((seed & 15L) / 15.0) - 0.5) * 0.5, -0.25, 0.25);
+        double offsetZ = clamp(((((seed >>> 8) & 15L) / 15.0) - 0.5) * 0.5, -0.25, 0.25);
+        return Vector3f.from((float) offsetX, 0, (float) offsetZ);
+    }
+
+    private static long getBlockPositionSeed(int x, int y, int z) {
+        long seed = (long) (x * 3129871) ^ (long) z * 116129781L ^ y;
+        seed = seed * seed * 42317861L + seed * 11L;
+        return seed >>> 16;
+    }
+
+    private static double clamp(double value, double min, double max) {
+        return Math.min(Math.max(value, min), max);
     }
 
     /**
@@ -479,26 +521,23 @@ public class CollisionManager {
         double totalPushUp = 0;
         while (iter.hasNext()) {
             int blockId = session.getGeyser().getWorldManager().getBlockAt(session, iter.getX(), iter.getY(), iter.getZ());
-            if (session.getBlockMappings().getCollisionIgnoredBlocks().contains(blockId)) {
+            BlockCollision collision = getCollisionWithPositionOffset(blockId, iter.getX(), iter.getZ());
+            if (collision == null || (session.getBlockMappings().getCollisionIgnoredBlocks().contains(blockId) && !hasJavaPositionOffset(blockId))) {
                 iter.next();
                 continue;
             }
+            for (BoundingBox box : collision.getBoundingBoxes()) {
+                // Check if the player is within the block's X/Z bounds
+                if (Math.abs((box.getMiddleX() + iter.getX()) - playerBox.getMiddleX()) * 2 < (box.getSizeX() + playerBox.getSizeX()) &&
+                    Math.abs((box.getMiddleZ() + iter.getZ()) - playerBox.getMiddleZ()) * 2 < (box.getSizeZ() + playerBox.getSizeZ())) {
 
-            BlockCollision collision = BlockUtils.getCollision(blockId);
-            if (collision != null) {
-                for (BoundingBox box : collision.getBoundingBoxes()) {
-                    // Check if the player is within the block's X/Z bounds
-                    if (Math.abs((box.getMiddleX() + iter.getX()) - playerBox.getMiddleX()) * 2 < (box.getSizeX() + playerBox.getSizeX()) &&
-                        Math.abs((box.getMiddleZ() + iter.getZ()) - playerBox.getMiddleZ()) * 2 < (box.getSizeZ() + playerBox.getSizeZ())) {
-
-                        double pushUp = collision.pushUpForTeleport();
-                        if (pushUp > 0) {
-                            double blockMaxY = iter.getY() + box.getMiddleY() + (box.getSizeY() / 2.0);
-                            double playerMinY = playerBox.getMiddleY() - (playerBox.getSizeY() / 2.0);
-                            // If the player is on top of or slightly inside the Bedrock collision zone
-                            if (playerMinY >= blockMaxY - POSITION_ADJUSTMENT_MARGIN && playerMinY < blockMaxY + pushUp) {
-                                totalPushUp = Math.max(totalPushUp, blockMaxY + pushUp - playerMinY);
-                            }
+                    double pushUp = collision.pushUpForTeleport();
+                    if (pushUp > 0) {
+                        double blockMaxY = iter.getY() + box.getMiddleY() + (box.getSizeY() / 2.0);
+                        double playerMinY = playerBox.getMiddleY() - (playerBox.getSizeY() / 2.0);
+                        // If the player is on top of or slightly inside the Bedrock collision zone
+                        if (playerMinY >= blockMaxY - POSITION_ADJUSTMENT_MARGIN && playerMinY < blockMaxY + pushUp) {
+                            totalPushUp = Math.max(totalPushUp, blockMaxY + pushUp - playerMinY);
                         }
                     }
                 }

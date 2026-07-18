@@ -92,6 +92,15 @@ public class BlockCollision {
     protected void correctPosition(GeyserSession session, int x, int y, int z, BoundingBox blockCollision, BoundingBox playerCollision, double ulpX, double ulpZ) {
     }
 
+    public BlockCollision withPositionOffset(Vector3f offset) {
+        BoundingBox[] offsetBoxes = new BoundingBox[this.boundingBoxes.length];
+        for (int i = 0; i < this.boundingBoxes.length; i++) {
+            offsetBoxes[i] = this.boundingBoxes[i].clone();
+            offsetBoxes[i].translate(offset.getX(), offset.getY(), offset.getZ());
+        }
+        return new BlockCollision(offsetBoxes);
+    }
+
     /**
      * See {@link CollisionManager#adjustPositionForBedrock(Vector3f)}
      * @return the distance to push the player up by, if they are on this block on Java, but "in" the block on Bedrock
